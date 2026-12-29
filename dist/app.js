@@ -36,13 +36,13 @@ let referenceOpen = false;
 if (!(state.filter in filterNames)) state.filter = "all";
 if (!sourceScopes.has(state.paper) && !papersById.has(state.paper)) state.paper = "all";
 if (!topicSets.has(state.topic)) state.topic = "all";
-if (!matchingQuestions().some(question => question.id === activeId)) {
-  activeId = matchingQuestions()[0]?.id ?? "";
+const initialQuestions = resolveUnavailableTopic();
+if (!initialQuestions.some(question => question.id === activeId)) {
+  activeId = initialQuestions[0]?.id ?? "";
 }
 get("bank-size").textContent = `${examPapers.length} 套期末卷 · ${homeworkPapers.length} 组书面作业 · ${questions.length} 道练习题`;
 if (matchMedia("(max-width: 620px)").matches) get("paper-panel").open = false;
 setupSourceFilters();
-setupTopicFilter();
 render();
 
 function readState(reportError = true) {
@@ -103,17 +103,29 @@ function inPaperScope(question, scope) {
   return question.paper.id === scope;
 }
 
-function matchingQuestions() {
-  const topicSet = topicSets.get(state.topic);
+function questionsInScope() {
   return questions.filter(question => {
     if (!inPaperScope(question, state.paper)) return false;
-    if (topicSet && !question.topics.some(topic => topicSet.has(topic))) return false;
     const status = state.records[question.id]?.status;
     if (state.filter === "todo") return status !== "done";
     if (state.filter === "wrong") return status === "wrong";
     if (state.filter === "done") return status === "done";
     return true;
   });
+}
+
+function matchingQuestions(scoped = questionsInScope()) {
+  const topicSet = topicSets.get(state.topic);
+  if (!topicSet) return scoped;
+  return scoped.filter(question => question.topics.some(topic => topicSet.has(topic)));
+}
+
+function resolveUnavailableTopic() {
+  const scoped = questionsInScope();
+  const matching = matchingQuestions(scoped);
+  if (matching.length) return matching;
+  state.topic = "all";
+  return scoped;
 }
 
 function element(tag, className, copy) {
@@ -208,24 +220,24 @@ function renderSourceFilters() {
   }
 }
 
-function setupTopicFilter() {
+function renderTopicFilter(scoped) {
+  const available = new Set(scoped.flatMap(question => question.topics));
   const select = get("topic-select");
-  select.append(option("all", "全部知识点"));
+  select.replaceChildren(option("all", "全部知识点"));
   for (const group of topicGroups) {
+    const topics = group.topics.filter(([id]) => available.has(id));
+    if (!topics.length) continue;
     select.append(optionGroup(group.label, [
       option(`group:${group.id}`, `全部${group.label}`),
-      ...group.topics.map(([id, label]) => option(id, label)),
+      ...topics.map(([id, label]) => option(id, label)),
     ]));
   }
-  select.addEventListener("change", () => {
-    state.topic = select.value;
-    applyFilters();
-  });
+  select.value = state.topic;
 }
 
 function applyFilters() {
   clearIndexSearch();
-  const matching = matchingQuestions();
+  const matching = resolveUnavailableTopic();
   const current = matching.find(question => question.id === activeId);
   selectQuestion(current?.id ?? matching[0]?.id);
 }
@@ -233,11 +245,12 @@ function applyFilters() {
 function render() {
   renderProgress();
   renderSourceFilters();
-  get("topic-select").value = state.topic;
+  const scoped = questionsInScope();
+  renderTopicFilter(scoped);
   for (const filter of document.querySelectorAll("[data-filter]")) {
     filter.setAttribute("aria-pressed", String(filter.dataset.filter === state.filter));
   }
-  const matching = matchingQuestions();
+  const matching = matchingQuestions(scoped);
   get("match-count").textContent = `${matching.length} 道匹配`;
   const current = byId.get(activeId);
   renderQuestion(current);
@@ -515,13 +528,16 @@ function recordOutcome(question, input, outcome) {
   }
 
   const correctMessage = question.options || question.answers ? "回答正确" : "已记录自评答对";
+  if (!next && (state.filter === "wrong" || state.filter === "todo")) {
+    next = resolveUnavailableTopic()[0];
+    pendingNextId = next?.id ?? null;
+    if (!next) activeId = "";
+    persistView();
+  }
   feedback = { type: "correct", text: next ? `${correctMessage}，正在进入下一题。` : `${correctMessage}，已到当前题组最后一题。` };
   get("announcement").textContent = feedback.text;
   if (next) {
     advanceTimer = setTimeout(() => selectQuestion(next.id, true), 650);
-  } else if (state.filter === "wrong" || state.filter === "todo") {
-    activeId = "";
-    persistView();
   }
   render();
 }
@@ -578,6 +594,10 @@ function toggleIndex(open) {
 }
 
 get("toggle-index").addEventListener("click", () => toggleIndex(get("question-index").hidden));
+get("topic-select").addEventListener("change", event => {
+  state.topic = event.currentTarget.value;
+  applyFilters();
+});
 for (const filter of document.querySelectorAll("[data-filter]")) {
   filter.addEventListener("click", () => {
     state.filter = filter.dataset.filter;
